@@ -708,16 +708,13 @@ export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSes
   active = session;
   const { signal } = lifetime;
   pauseOtherMedia();
-  // Visibility observers can request a background loop while a dialog is up.
+  // Keep ownership through pauses. A preview that starts during a pause
+  // can still have queued audio when the native resume event arrives.
+  // destroy() releases the listener before other media can start again.
   document.addEventListener(
     'play',
     (event) => {
-      if (
-        event.target instanceof HTMLMediaElement &&
-        event.target !== current &&
-        current &&
-        !current.paused
-      )
+      if (current && event.target instanceof HTMLMediaElement && event.target !== current)
         event.target.pause();
     },
     { capture: true, signal },
