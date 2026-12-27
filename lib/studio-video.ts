@@ -95,20 +95,24 @@ function watchBufferedPlayback(
       // Never call load() on the tap or during a normal network wait. Both
       // guards share one reset budget and the original, visible element.
       if (frames() > 1 || video.currentTime > 0.12) return;
-      startTimer = window.setTimeout(() => {
-        if (
-          !active() ||
-          video.currentTime > 0.12 ||
-          frames() > 1 ||
-          video.readyState < 2 ||
-          !video.buffered.length ||
-          video.buffered.start(0) > video.currentTime + 0.05 ||
-          video.buffered.end(0) < 0.6 ||
-          (video.readyState === 2 && !complete())
-        )
+      const bufferedEnd = () => (video.buffered.length ? video.buffered.end(0) : 0);
+      let previousEnd = bufferedEnd();
+      function checkStart() {
+        if (!active() || video.currentTime > 0.12 || frames() > 1) return;
+        const end = bufferedEnd();
+        // Firefox may signal playing with only 150 ms buffered. A live
+        // transfer can still be filling the first GOP. Preserve that request.
+        const growing = video.networkState === 2 && end > previousEnd;
+        if (!complete() && (growing || video.readyState < 4)) {
+          previousEnd = end;
+          startTimer = window.setTimeout(checkStart, 2000);
+          return;
+        }
+        if (video.readyState < 2 || end < 0.6 || video.buffered.start(0) > video.currentTime + 0.05)
           return;
         reset();
-      }, 2000);
+      }
+      startTimer = window.setTimeout(checkStart, 2000);
     },
     { once: true, signal },
   );
