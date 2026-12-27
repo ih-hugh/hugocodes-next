@@ -25,6 +25,14 @@ export function watchFirstFrame(video: HTMLVideoElement, resume: () => void) {
   return watchBufferedPlayback(video, resume);
 }
 
+function isLinuxWebKit() {
+  return (
+    navigator.platform?.startsWith('Linux') &&
+    /AppleWebKit\//.test(navigator.userAgent) &&
+    !/Android|Chrom(?:e|ium)\//.test(navigator.userAgent)
+  );
+}
+
 function watchBufferedPlayback(
   video: HTMLVideoElement,
   resume: () => void,
@@ -82,6 +90,8 @@ function watchBufferedPlayback(
       if (savePosition) {
         let interrupted = false;
         let awaitingBytes = false;
+        const linuxFilm = isLinuxWebKit() && Number.isFinite(video.duration) && video.duration > 8;
+        let stillWindows = 0;
         let triedResume = false;
         let transfers = 0;
         const observe = (grace = false): void => {
@@ -102,19 +112,30 @@ function watchBufferedPlayback(
             // Allow a late frame, a late TimeRanges update, or a fresh
             // "playing" notification another window to settle. Playback can
             // advance briefly and then freeze without another waiting event.
-            if (
-              grace ||
-              !full ||
-              !complete() ||
-              atTransfer !== transfers ||
-              video.readyState < 2 ||
-              decoded ||
-              elapsed > 0.001
-            )
+            if (grace || video.readyState < 2 || decoded || elapsed > 0.001) {
+              stillWindows = 0;
               return observe();
-            // A fully ready decoder may just need its clock restarted.
-            // Try the existing buffer once before load() can fetch it again.
-            if (!triedResume && at > 0.12 && video.readyState === 4 && video.playbackRate === 1) {
+            }
+            stillWindows++;
+            const downloaded = full && complete() && atTransfer === transfers;
+            // Linux WebKit can report anything from HAVE_CURRENT_DATA to
+            // HAVE_ENOUGH_DATA while delivery grows past a frozen picture.
+            // Wait for two stationary windows and four seconds of continuous
+            // lead. Keep the request and never seek ahead of the viewer.
+            const bufferedStall =
+              linuxFilm &&
+              stillWindows >= 2 &&
+              video.buffered.length === 1 &&
+              video.buffered.start(0) <= at &&
+              video.buffered.end(0) >= at + 4;
+            // Other engines can report a full range before delivery finishes.
+            // Only try their existing buffer if the complete decoder is ready.
+            if (
+              !triedResume &&
+              at > 0.12 &&
+              video.playbackRate === 1 &&
+              (bufferedStall || (downloaded && (linuxFilm || video.readyState === 4)))
+            ) {
               triedResume = true;
               waking = true;
               video.pause();
@@ -122,6 +143,7 @@ function watchBufferedPlayback(
               resume();
               return observe(true);
             }
+            if (!downloaded) return observe();
             savePosition(at);
             reset();
           }, 1500);
@@ -185,14 +207,11 @@ function watchBufferedPlayback(
 }
 
 // Firefox can skip ahead to the next keyframe with the sound still playing.
-// WebKitGTK and WPE can stop decoding short clips after an underrun. Limit
+// WebKitGTK and WPE can stop decoding near the end after an underrun. Limit
 // their workaround to Linux WebKit. Apple platforms use their native clock.
 function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progress: () => void) {
   const firefox = /\bFirefox\//.test(navigator.userAgent);
-  const linuxWebKit =
-    navigator.platform?.startsWith('Linux') &&
-    /AppleWebKit\//.test(navigator.userAgent) &&
-    !/Android|Chrom(?:e|ium)\//.test(navigator.userAgent);
+  const linuxWebKit = isLinuxWebKit();
   if (!firefox && !linuxWebKit) return;
   const requested = performance.now();
   const watcher = new AbortController();
@@ -201,6 +220,7 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   let deadline: number | undefined;
   let idle: number | undefined;
   let opening = false;
+  let observedEnd = 0;
   // Choose this after metadata is available. With 1080p video a short
   // lead can run out during the second GOP while audio continues.
   let openingLead = 1.6;
@@ -231,9 +251,16 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   function check() {
     if (poll === undefined) return;
     if (video.playbackRate !== 0) return stop();
+    const end = bufferedUntil();
     if (opening) {
-      if (bufferedUntil() >= openingLead) release();
-    } else if (bufferedUntil() >= video.duration - 0.05) stop();
+      if (end >= openingLead) release();
+    } else if (end >= video.duration - 0.05) stop();
+    else if (linuxWebKit && end > observedEnd + 0.05) {
+      // This backend can extend TimeRanges without a progress event.
+      observedEnd = end;
+      keepAlive();
+      progress();
+    }
   }
   function keepAlive() {
     if (linuxWebKit && poll !== undefined) {
@@ -260,8 +287,10 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   function approachEnd() {
     if (poll !== undefined || video.paused || video.seeking || video.error || video.ended) return;
     const remaining = video.duration - video.currentTime;
-    if (!(remaining > 0.5 && remaining <= 8)) return;
-    if (bufferedUntil() >= video.duration - 0.05) return stop();
+    const tail = linuxWebKit && video.duration > 8 ? 4 : 8;
+    if (!(remaining > 0.5 && remaining <= tail)) return;
+    observedEnd = bufferedUntil();
+    if (observedEnd >= video.duration - 0.05) return stop();
     hold(false);
   }
   function underrun() {
@@ -277,7 +306,6 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   video.addEventListener(
     'playing',
     () => {
-      if (linuxWebKit && !(video.duration <= 8)) return stop();
       for (const event of ['pause', 'seeking', 'error', 'emptied', 'ended'])
         video.addEventListener(event, stop, { signal });
       video.addEventListener('ratechange', check, { signal });
@@ -343,6 +371,68 @@ function watchInitialRequest(video: HTMLVideoElement, signal: AbortSignal, reloa
     { once: true, signal },
   );
   return retry;
+}
+
+function playedThrough(video: HTMLVideoElement, margin: number) {
+  const ranges = video.played;
+  const i = ranges.length - 1;
+  return (
+    i >= 0 && ranges.end(i) >= video.duration - margin && ranges.end(i) - ranges.start(i) >= 0.15
+  );
+}
+
+function watchLinuxFilmEnd(
+  video: HTMLVideoElement,
+  signal: AbortSignal,
+  previousTime: () => number,
+  onRewind: () => void,
+) {
+  if (!isLinuxWebKit()) return;
+  // GStreamer can return to zero between the end of the stream and
+  // delivery of the ended event. Leave an intentional replay alone.
+  let rewind = -Infinity;
+  let input = -Infinity;
+  const noteInput = () => {
+    input = performance.now();
+  };
+  for (const event of ['pointerdown', 'keydown', 'click'])
+    video.addEventListener(event, noteInput, { signal, capture: true });
+  video.addEventListener(
+    'seeking',
+    () => {
+      if (
+        !video.seeking &&
+        video.currentTime === 0 &&
+        !video.paused &&
+        !video.loop &&
+        video.playbackRate === 1 &&
+        previousTime() >= video.duration - 0.65 &&
+        performance.now() - input >= 1600 &&
+        playedThrough(video, 0.001)
+      ) {
+        rewind = performance.now();
+        onRewind();
+      }
+    },
+    { signal },
+  );
+  video.addEventListener(
+    'play',
+    () => {
+      // The first pause may be followed by one delayed restart with an
+      // already advancing clock. A fresh start at zero must still work.
+      if (
+        rewind > input &&
+        performance.now() - rewind < 1600 &&
+        !video.seeking &&
+        video.currentTime > 0.1 &&
+        video.currentTime < 2
+      )
+        video.pause();
+      rewind = -Infinity;
+    },
+    { signal },
+  );
 }
 
 export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSession {
@@ -427,11 +517,7 @@ export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSes
       video.playbackRate <= 0
     )
       return false;
-    const played = video.played;
-    const i = played.length - 1;
-    return (
-      i >= 0 && played.end(i) >= video.duration - 0.042 && played.end(i) - played.start(i) >= 0.15
-    );
+    return playedThrough(video, 0.042);
   }
 
   function monitor(video: HTMLVideoElement) {
@@ -469,6 +555,12 @@ export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSes
         fail(video, true);
       }
     });
+  }
+
+  function pauseOtherMedia() {
+    for (const el of document.querySelectorAll<HTMLMediaElement>('audio,video')) {
+      if (el !== current && !el.paused) el.pause();
+    }
   }
 
   function start() {
@@ -531,9 +623,19 @@ export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSes
       },
       { signal },
     );
+    watchLinuxFilmEnd(
+      video,
+      signal,
+      () => position,
+      () => finish(video),
+    );
     video.addEventListener(
       'play',
       () => {
+        // Native controls can resume a film after a preview started during
+        // a pause. Reclaim playback before the film starts rendering again.
+        if (video.paused) return;
+        pauseOtherMedia();
         finished = false;
         monitor(video);
       },
@@ -605,9 +707,7 @@ export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSes
   const session = { retry, destroy };
   active = session;
   const { signal } = lifetime;
-  for (const el of document.querySelectorAll<HTMLMediaElement>('audio,video')) {
-    if (!el.paused) el.pause();
-  }
+  pauseOtherMedia();
   // Visibility observers can request a background loop while a dialog is up.
   document.addEventListener(
     'play',
