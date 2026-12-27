@@ -31,7 +31,7 @@ export function Projects() {
         </div>
         <p className="section-copy mt-5 max-w-[68ch]">
           I founded {company}, which does business as {tradeName}.
-          We make and publish our own games, build apps for iPhone and the web,
+          We make and publish our own games, build mobile and web apps,
           and develop AI agents for other teams.
         </p>
         <div className="mt-9 mb-5 flex items-center justify-between gap-3">

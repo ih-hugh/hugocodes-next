@@ -44,7 +44,7 @@ export const recentJobs: Job[] = [
     startDate: "November 2023",
     description: [
       "In December 2026, we registered BytFrontier as the company’s trade name in Florida. I lead development and publishing for our games, from arcade basketball in Ballout Pixel HD to falling-sand puzzles in Sandseam.",
-      "I also build and operate software for the web and iPhone, including Iris, MacroCrafter and Frontier Terminal.",
+      "I also build and run mobile and web apps, including Iris, MacroCrafter and Frontier Terminal.",
     ],
   },
   {
