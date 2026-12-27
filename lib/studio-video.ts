@@ -234,20 +234,68 @@ function watchFirefoxTail(video: HTMLVideoElement, lifetime: AbortSignal, progre
     approachEnd();
   }
   lifetime.addEventListener('abort', stop, { once: true });
-  for (const event of ['pause', 'seeking', 'error', 'emptied', 'ended'])
-    video.addEventListener(event, stop, { signal });
-  // The initial waiting event normally precedes metadata.
+  // An empty initial request can be replaced before the first frame.
+  // Only a later pause or reset ends the tail guard.
   video.addEventListener(
     'playing',
-    () => video.addEventListener('waiting', underrun, { signal, once: true }),
+    () => {
+      for (const event of ['pause', 'seeking', 'error', 'emptied', 'ended'])
+        video.addEventListener(event, stop, { signal });
+      video.addEventListener('waiting', underrun, { signal, once: true });
+    },
     { signal, once: true },
   );
+}
+
+// On an idle connection a browser can signal stalled before any response,
+// then wait indefinitely or report an unsupported format. A quick load()
+// can select another stale connection. Give the browser time to retire it.
+function watchInitialRequest(video: HTMLVideoElement, signal: AbortSignal, reload: () => void) {
+  let timer: number | undefined;
+  let settled = false;
+  function stop() {
+    settled = true;
+    window.clearTimeout(timer);
+    timer = undefined;
+  }
+  function empty() {
+    return (
+      !settled &&
+      video.isConnected &&
+      !video.controls &&
+      !video.readyState &&
+      !video.buffered.length &&
+      !document.hidden
+    );
+  }
+  function retry() {
+    if (timer === undefined || !empty()) return false;
+    stop();
+    reload();
+    return true;
+  }
+  signal.addEventListener('abort', stop, { once: true });
+  for (const event of ['progress', 'loadedmetadata', 'pause', 'playing', 'seeking', 'emptied'])
+    video.addEventListener(event, stop, { once: true, signal });
+  video.addEventListener(
+    'stalled',
+    () => {
+      if (!empty() || video.networkState !== 2 || video.paused || video.error) return;
+      timer = window.setTimeout(() => {
+        if (!video.paused && video.networkState === 2) retry();
+        else stop();
+      }, 30000);
+    },
+    { once: true, signal },
+  );
+  return retry;
 }
 
 export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
   active?.destroy();
   const lifetime = new AbortController();
   let binding: AbortController | undefined;
+  let recoverEmpty: (() => boolean) | undefined;
   let current: HTMLVideoElement | undefined;
   let position = 0;
   let timer: number | undefined;
@@ -270,6 +318,7 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     ++attempt;
     clearTimer();
     binding?.abort();
+    recoverEmpty = undefined;
     const video = current;
     current = undefined;
     if (!video) return;
@@ -286,8 +335,11 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     if (active === session) active = undefined;
   }
 
-  function fail(video: HTMLVideoElement) {
+  function fail(video: HTMLVideoElement, rejected = false) {
     if (current !== video || broken) return;
+    // The initial play promise may reject before the native error event.
+    // Resolve both through the same guard before hiding the failed surface.
+    if ((video.error || rejected) && recoverEmpty?.()) return;
     broken = true;
     clearTimer();
     video.pause();
@@ -300,7 +352,7 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
   function monitor(video: HTMLVideoElement) {
     clearTimer();
     if (document.hidden || video.ended || broken) return;
-    // Slow startup is not a decoder error. Keep the request and allow late progress.
+    // The manual retry stays available even during a long wait for headers.
     timer = window.setTimeout(() => {
       if (video === current && !document.hidden && !video.ended) display('retry');
     }, 10000);
@@ -317,7 +369,7 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
         if (video.paused) display('play');
         else monitor(video);
       } else {
-        fail(video);
+        fail(video, true);
       }
     });
   }
@@ -348,7 +400,23 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
       },
     );
     signal.addEventListener('abort', cancelWatch, { once: true });
-    video.addEventListener('error', () => fail(video), { signal });
+    let reloaded = false;
+    recoverEmpty = watchInitialRequest(video, signal, () => {
+      // The transfer and decoder guards share one reset per element.
+      reloaded = true;
+      cancelWatch();
+      video.load();
+      play(video);
+    });
+    video.addEventListener(
+      'error',
+      () => {
+        // load() clears the error from the abandoned request. Its queued
+        // notification must not cover newly decoded frames.
+        if (!reloaded || video.error) fail(video);
+      },
+      { signal },
+    );
     video.addEventListener(
       'loadedmetadata',
       () => {
