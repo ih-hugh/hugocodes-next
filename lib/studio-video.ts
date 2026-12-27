@@ -13,6 +13,8 @@ type FilmOptions = {
   mount: (video: HTMLVideoElement) => void;
   /** Show an in-place action or clear it. Its click handler must call session.retry(). */
   prompt: (reason: FilmPrompt) => void;
+  /** Present an end card. Use the native ended event for completion analytics. */
+  onFinish?: (video: HTMLVideoElement) => void;
 };
 
 let active: FilmSession | undefined;
@@ -145,7 +147,7 @@ function watchBufferedPlayback(
           { signal },
         );
         video.addEventListener('suspend', checkBuffer, { signal });
-        // Firefox can temporarily hold the clock at zero during an underrun.
+        // A buffer hold can finish without another waiting or playing event.
         video.addEventListener('ratechange', checkBuffer, { signal });
         video.addEventListener(
           'playing',
@@ -182,54 +184,86 @@ function watchBufferedPlayback(
   return cancel;
 }
 
-// Desktop Firefox can run sound and the clock to the end of a progressive MP4
-// while holding a stale picture or jumping to the fade. This follows an actual
-// underrun, even on a bare native video. Leave ordinary playback entirely alone.
-function watchFirefoxTail(video: HTMLVideoElement, lifetime: AbortSignal, progress: () => void) {
-  if (!/\bFirefox\//.test(navigator.userAgent)) return;
+// Firefox can skip ahead to the next keyframe with the sound still playing.
+// WebKitGTK and WPE can stop decoding short clips after an underrun. Limit
+// their workaround to Linux WebKit. Apple platforms use their native clock.
+function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progress: () => void) {
+  const firefox = /\bFirefox\//.test(navigator.userAgent);
+  const linuxWebKit =
+    navigator.platform?.startsWith('Linux') &&
+    /AppleWebKit\//.test(navigator.userAgent) &&
+    !/Android|Chrom(?:e|ium)\//.test(navigator.userAgent);
+  if (!firefox && !linuxWebKit) return;
+  const requested = performance.now();
   const watcher = new AbortController();
   const { signal } = watcher;
   let poll: number | undefined;
   let deadline: number | undefined;
+  let idle: number | undefined;
+  let opening = false;
 
-  function complete() {
+  function bufferedUntil() {
     const ranges = video.buffered;
     for (let i = 0; i < ranges.length; i++) {
-      if (ranges.start(i) <= video.currentTime + 0.05 && ranges.end(i) >= video.duration - 0.05)
-        return true;
+      if (ranges.start(i) <= video.currentTime + 0.05 && ranges.end(i) >= video.currentTime)
+        return ranges.end(i);
     }
-    return false;
+    return 0;
   }
-  function stop() {
-    if (signal.aborted) return;
-    watcher.abort();
+  function release() {
+    if (poll === undefined) return;
     window.clearInterval(poll);
     window.clearTimeout(deadline);
+    window.clearTimeout(idle);
+    poll = undefined;
+    opening = false;
     // Never change a speed the viewer selected or restart a paused video.
-    if (poll !== undefined && video.playbackRate === 0) video.playbackRate = 1;
+    if (video.playbackRate === 0) video.playbackRate = 1;
+  }
+  function stop() {
+    watcher.abort();
+    release();
   }
   function check() {
-    if (video.playbackRate !== 0 || complete()) stop();
+    if (poll === undefined) return;
+    if (video.playbackRate !== 0) return stop();
+    if (opening) {
+      if (bufferedUntil() >= 1.6) release();
+    } else if (bufferedUntil() >= video.duration - 0.05) stop();
   }
-  function approachEnd() {
-    if (poll !== undefined || video.paused || video.seeking || video.error || video.ended) return;
-    const remaining = video.duration - video.currentTime;
-    if (!(remaining > 0.5 && remaining <= 8)) return;
-    if (video.playbackRate !== 1 || complete()) return stop();
+  function keepAlive() {
+    if (linuxWebKit && poll !== undefined) {
+      window.clearTimeout(idle);
+      idle = window.setTimeout(stop, 4800);
+    }
+  }
+  function hold(atStart: boolean) {
+    if (video.playbackRate !== 1 || video.paused || video.seeking || video.ended || video.error)
+      return stop();
     try {
       video.playbackRate = 0;
     } catch {
       return stop();
     }
-    // The last progress event may precede the demuxer's final TimeRanges
-    // update. Bound both the polling and the hold to one per film.
-    poll = window.setInterval(check, 150);
-    deadline = window.setTimeout(stop, 25000);
-    video.addEventListener('ratechange', check, { signal });
+    opening = atStart;
+    // TimeRanges can update just after the final progress event.
+    poll = window.setInterval(check, atStart ? 90 : 150);
+    deadline = atStart
+      ? window.setTimeout(release, 1250)
+      : window.setTimeout(stop, linuxWebKit ? 31000 : 25000);
+    keepAlive();
+  }
+  function approachEnd() {
+    if (poll !== undefined || video.paused || video.seeking || video.error || video.ended) return;
+    const remaining = video.duration - video.currentTime;
+    if (!(remaining > 0.5 && remaining <= 8)) return;
+    if (bufferedUntil() >= video.duration - 0.05) return stop();
+    hold(false);
   }
   function underrun() {
     if (video.paused || video.seeking || video.error || video.ended) return;
     video.addEventListener('progress', progress, { signal });
+    if (linuxWebKit) video.addEventListener('progress', keepAlive, { signal });
     video.addEventListener('timeupdate', approachEnd, { signal });
     approachEnd();
   }
@@ -239,9 +273,21 @@ function watchFirefoxTail(video: HTMLVideoElement, lifetime: AbortSignal, progre
   video.addEventListener(
     'playing',
     () => {
+      if (linuxWebKit && !(video.duration <= 8)) return stop();
       for (const event of ['pause', 'seeking', 'error', 'emptied', 'ended'])
         video.addEventListener(event, stop, { signal });
+      video.addEventListener('ratechange', check, { signal });
       video.addEventListener('waiting', underrun, { signal, once: true });
+      // A slow Firefox start with less than one GOP can skip the entire
+      // second and third seconds without ever reporting an underrun.
+      if (
+        firefox &&
+        video.duration > 8 &&
+        video.currentTime <= 0.12 &&
+        performance.now() - requested >= 275 &&
+        bufferedUntil() < 1.6
+      )
+        hold(true);
     },
     { signal, once: true },
   );
@@ -291,7 +337,7 @@ function watchInitialRequest(video: HTMLVideoElement, signal: AbortSignal, reloa
   return retry;
 }
 
-export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
+export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSession {
   active?.destroy();
   const lifetime = new AbortController();
   let binding: AbortController | undefined;
@@ -303,6 +349,7 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
   let suspended = false;
   let failure: FilmPrompt = null;
   let broken = false;
+  let finished = false;
 
   function clearTimer() {
     window.clearTimeout(timer);
@@ -349,17 +396,59 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     display('retry');
   }
 
+  function finish(video: HTMLVideoElement) {
+    if (current !== video || finished || broken) return;
+    finished = true;
+    clearTimer();
+    position = 0;
+    if (!video.ended && !video.paused) video.pause();
+    display(null);
+    onFinish?.(video);
+  }
+
+  // WebKit can display the last picture and consume the audio without firing
+  // ended. Require a played interval through the last frame, not just a seek.
+  function lastFrame(video: HTMLVideoElement) {
+    const left = video.duration - video.currentTime;
+    if (
+      !(left >= 0 && left <= 0.042) ||
+      video.paused ||
+      video.seeking ||
+      video.error ||
+      video.readyState < 2 ||
+      video.playbackRate <= 0
+    )
+      return false;
+    const played = video.played;
+    const i = played.length - 1;
+    return (
+      i >= 0 && played.end(i) >= video.duration - 0.042 && played.end(i) - played.start(i) >= 0.15
+    );
+  }
+
   function monitor(video: HTMLVideoElement) {
     clearTimer();
-    if (document.hidden || video.ended || broken) return;
+    if (document.hidden || video.ended || broken || finished) return;
+    const at = video.currentTime;
+    const final = lastFrame(video);
     // The manual retry stays available even during a long wait for headers.
-    timer = window.setTimeout(() => {
-      if (video === current && !document.hidden && !video.ended) display('retry');
-    }, 10000);
+    timer = window.setTimeout(
+      () => {
+        if (video !== current || document.hidden || video.ended || finished || broken) return;
+        if (lastFrame(video)) {
+          if (!final || at !== video.currentTime) return monitor(video);
+          return finish(video);
+        }
+        if (final) return monitor(video);
+        display('retry');
+      },
+      final ? 1500 : 10000,
+    );
   }
 
   function play(video: HTMLVideoElement) {
     const id = ++attempt;
+    finished = false;
     display(null);
     monitor(video);
     void video.play().catch((error: DOMException) => {
@@ -387,7 +476,7 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     video.muted = false;
     video.preload = 'metadata';
     mount(video);
-    watchFirefoxTail(video, signal, () => {
+    watchFilmBuffer(video, signal, () => {
       if (broken || video.paused || video.ended || video.error) return;
       display(null);
       monitor(video);
@@ -434,7 +523,14 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
       },
       { signal },
     );
-    video.addEventListener('play', () => monitor(video), { signal });
+    video.addEventListener(
+      'play',
+      () => {
+        finished = false;
+        monitor(video);
+      },
+      { signal },
+    );
     video.addEventListener(
       'seeked',
       () => {
@@ -464,21 +560,14 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     video.addEventListener(
       'pause',
       () => {
-        if (!video.paused || video.error || broken) return;
+        if (!video.paused || video.error || broken || finished) return;
+        if (video.ended) return finish(video);
         clearTimer();
-        if (!video.controls && !suspended && !video.ended) display('play');
+        if (!video.controls && !suspended) display('play');
       },
       { signal },
     );
-    video.addEventListener(
-      'ended',
-      () => {
-        position = 0;
-        clearTimer();
-        display(null);
-      },
-      { signal },
-    );
+    video.addEventListener('ended', () => finish(video), { signal });
     video.src = src;
     play(video);
   }
