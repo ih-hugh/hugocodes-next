@@ -179,7 +179,7 @@ function CameraRig({ refs, phase }: { refs: AscentRefs; phase: IntroPhase }) {
   const lookYRef = React.useRef(-0.4);
   const introRadiusRef = React.useRef(5.6);
 
-  useFrame(({ camera, clock }, delta) => {
+  useFrame(({ camera, clock, size }, delta) => {
     const pointer = refs.pointerRef.current;
     const scroll = refs.scrollRef.current;
     const climberY = refs.climberYRef.current;
@@ -216,6 +216,20 @@ function CameraRig({ refs, phase }: { refs: AscentRefs; phase: IntroPhase }) {
     const targetLookY = centerY + 0.45;
     lookYRef.current += (targetLookY - lookYRef.current) * ease;
     camera.lookAt(0, lookYRef.current, 0);
+
+    // Keep the scan centered, then move the tower beside the biography as we scroll.
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const offset = !introRunning && size.width >= 768
+        ? Math.round(Math.min(size.width * 0.28, 400) * clamp01(scroll * 3))
+        : 0;
+      const view = camera.view;
+      if (!offset && view?.enabled) {
+        camera.clearViewOffset();
+      } else if (offset && (!view?.enabled || view.offsetX !== offset ||
+        view.width !== size.width || view.height !== size.height)) {
+        camera.setViewOffset(size.width, size.height, offset, 0, size.width, size.height);
+      }
+    }
   });
 
   return null;

@@ -52,6 +52,7 @@ function IntroProvider({ children }: { children: React.ReactNode }) {
     ).matches;
 
     if (
+      window.location.hash ||
       readIntroSeen() ||
       prefersReducedMotion ||
       isTouchPhone() ||
@@ -61,7 +62,9 @@ function IntroProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const revealTimer = setTimeout(() => setPhase("revealing"), SCANNING_MS);
+    const revealTimer = setTimeout(() => {
+      setPhase((current) => current === "scanning" ? "revealing" : current);
+    }, SCANNING_MS);
     const liveTimer = setTimeout(() => {
       markIntroSeen();
       setPhase("live");
@@ -77,7 +80,7 @@ function IntroProvider({ children }: { children: React.ReactNode }) {
     if (phase === "live") return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") skip();
+      if (event.key === "Escape" || event.key === "Tab") skip();
     };
 
     document.body.style.overflow = "hidden";

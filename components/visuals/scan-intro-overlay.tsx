@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 const HUD_LINES = [
   { at: 150, text: "ODRADEK ARRAY ONLINE" },
   { at: 750, text: "SCANNING STRUCTURE" },
-  { at: 1450, text: "MAPPING 7 FLOORS // 7 SHIPPED" },
+  { at: 1450, text: "MAPPING 7 FLOORS" },
   { at: 2450, text: "CONNECTION ESTABLISHED" },
 ] as const;
 
@@ -61,11 +61,11 @@ function ScanIntroOverlay() {
 
   return (
     <div
-      role="presentation"
+      aria-hidden="true"
       data-testid="scan-intro-overlay"
       onClick={skip}
       className={cn(
-        "fixed inset-0 z-[60] cursor-pointer select-none font-mono transition-opacity",
+        "intro-overlay fixed inset-0 z-[60] cursor-pointer select-none font-mono transition-opacity",
         introDone && "pointer-events-none opacity-0",
         skippedInstantly ? "duration-200" : "duration-700"
       )}
@@ -109,13 +109,13 @@ function ScanIntroOverlay() {
           {percent}
           <span className="text-xl sm:text-2xl">%</span>
         </div>
-        <div className="mt-2 text-[10px] uppercase tracking-[0.34em] text-white/40">
+        <div className="mt-2 text-[10px] uppercase tracking-[0.34em] text-white/75">
           chiral density
         </div>
         <div className="mt-6 ml-auto h-px w-24 bg-gradient-to-l from-[var(--neon-cyan)]/60 to-transparent" />
       </div>
 
-      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 text-[10px] uppercase tracking-[0.3em] text-white/35 sm:bottom-8">
+      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 text-[10px] uppercase tracking-[0.3em] text-white/75 sm:bottom-8">
         click or esc to skip
       </div>
     </div>

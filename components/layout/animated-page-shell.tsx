@@ -17,7 +17,7 @@ function IntroGatedContent({ children }: { children: React.ReactNode }) {
   return (
     <div
       className={cn(
-        "relative z-10 transition-opacity duration-700",
+        "intro-page relative z-10 transition-opacity duration-700 motion-reduce:transition-none",
         introDone ? "opacity-100" : "opacity-0"
       )}
     >
@@ -31,11 +31,11 @@ function AnimatedPageShell({ children }: AnimatedPageShellProps) {
     <IntroProvider>
       <MotionConfig reducedMotion="user">
         <main className="relative min-h-screen overflow-x-hidden bg-[var(--cyber-dark)] text-foreground">
-        <WebGLBackground />
-        <div
-          className="fixed inset-0 z-[1] pointer-events-none bg-[radial-gradient(ellipse_at_top,transparent_0%,rgba(5,5,8,0.12)_42%,rgba(5,5,8,0.72)_100%)]"
-          aria-hidden="true"
-        />
+          <WebGLBackground />
+          <div
+            className="fixed inset-0 z-[1] pointer-events-none bg-[radial-gradient(ellipse_at_top,transparent_0%,rgba(5,5,8,0.12)_42%,rgba(5,5,8,0.72)_100%)]"
+            aria-hidden="true"
+          />
           <IntroGatedContent>{children}</IntroGatedContent>
           <ScanIntroOverlay />
         </main>

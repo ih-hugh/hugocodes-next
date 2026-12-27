@@ -1,0 +1,11 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Iris">
+  <defs>
+    <linearGradient id="irisSpectrum" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#3b82e8"/><stop offset="0.55" stop-color="#3fb89a"/><stop offset="1" stop-color="#e2674a"/></linearGradient>
+    <clipPath id="tileD"><rect width="256" height="256" rx="58"/></clipPath>
+  </defs>
+  <g clip-path="url(#tileD)">
+    <rect width="256" height="256" fill="url(#irisSpectrum)"/>
+    <path d="M70 182 Q130 170 166 110 T214 58" fill="none" stroke="#0e1420" stroke-width="19" stroke-linecap="round"/>
+    <circle cx="70" cy="182" r="14" fill="#0e1420"/>
+  </g>
+</svg>

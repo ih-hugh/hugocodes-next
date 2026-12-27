@@ -1,41 +1,38 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono, JetBrains_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
+import { personalInfo } from "@/lib/resume-data";
 import "./globals.css";
+import "./portfolio.css";
 
-const jetbrainsMono = JetBrains_Mono({subsets:['latin'],variable:'--font-sans'});
+const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
+const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
+const title = `${personalInfo.name} | ${personalInfo.title}`;
+const description =
+  "Hugo Cedano builds cryptographic software at Truist and runs BytFrontier, an independent game studio and publisher in Florida. Explore his games, apps and career.";
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+export const viewport: Viewport = { themeColor: "#070d19" };
 
 export const metadata: Metadata = {
-  title: "Hugo Cedano | Software Engineer & Founder",
-  description: "Software engineer and founder of Frontier Tech Solutions LLC, building BytFrontier as the flagship user-facing brand for practical AI-native products, agents, and full-stack systems.",
+  metadataBase: new URL(personalInfo.website),
+  title,
+  description,
+  alternates: { canonical: "/" },
   openGraph: {
-    title: "Hugo Cedano | Software Engineer & Founder",
-    description: "Software engineer and founder of Frontier Tech Solutions LLC, building BytFrontier as the flagship user-facing brand for practical AI-native products.",
-    type: "website",
+    title,
+    description,
+    url: "/",
+    type: "profile",
+    firstName: "Hugo",
+    lastName: "Cedano",
   },
+  twitter: { card: "summary_large_image", title, description, creator: "@hugocoded" },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`dark ${jetbrainsMono.variable}`}>
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
-        {children}
-      </body>
+    <html lang="en" data-scroll-behavior="smooth" className={`dark ${geistSans.variable} ${geistMono.variable}`}>
+      <body className="font-sans antialiased">{children}</body>
     </html>
   );
 }
