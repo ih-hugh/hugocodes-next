@@ -119,6 +119,68 @@ function watchBufferedPlayback(
   return cancel;
 }
 
+// Desktop Firefox can run sound and the clock to the end of a progressive MP4
+// while holding a stale picture or jumping to the fade. This follows an actual
+// underrun, even on a bare native video. Leave ordinary playback entirely alone.
+function watchFirefoxTail(video: HTMLVideoElement, lifetime: AbortSignal, progress: () => void) {
+  if (!/\bFirefox\//.test(navigator.userAgent)) return;
+  const watcher = new AbortController();
+  const { signal } = watcher;
+  let poll: number | undefined;
+  let deadline: number | undefined;
+
+  function complete() {
+    const ranges = video.buffered;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= video.currentTime + 0.05 && ranges.end(i) >= video.duration - 0.05)
+        return true;
+    }
+    return false;
+  }
+  function stop() {
+    if (signal.aborted) return;
+    watcher.abort();
+    window.clearInterval(poll);
+    window.clearTimeout(deadline);
+    // Never change a speed the viewer selected or restart a paused video.
+    if (poll !== undefined && video.playbackRate === 0) video.playbackRate = 1;
+  }
+  function check() {
+    if (video.playbackRate !== 0 || complete()) stop();
+  }
+  function approachEnd() {
+    if (poll !== undefined || video.paused || video.seeking || video.error || video.ended) return;
+    const remaining = video.duration - video.currentTime;
+    if (!(remaining > 0.5 && remaining <= 8)) return;
+    if (video.playbackRate !== 1 || complete()) return stop();
+    try {
+      video.playbackRate = 0;
+    } catch {
+      return stop();
+    }
+    // The last progress event may precede the demuxer's final TimeRanges
+    // update. Bound both the polling and the hold to one per film.
+    poll = window.setInterval(check, 150);
+    deadline = window.setTimeout(stop, 25000);
+    video.addEventListener('ratechange', check, { signal });
+  }
+  function underrun() {
+    if (video.paused || video.seeking || video.error || video.ended) return;
+    video.addEventListener('progress', progress, { signal });
+    video.addEventListener('timeupdate', approachEnd, { signal });
+    approachEnd();
+  }
+  lifetime.addEventListener('abort', stop, { once: true });
+  for (const event of ['pause', 'seeking', 'error', 'emptied', 'ended'])
+    video.addEventListener(event, stop, { signal });
+  // The initial waiting event normally precedes metadata.
+  video.addEventListener(
+    'playing',
+    () => video.addEventListener('waiting', underrun, { signal, once: true }),
+    { signal, once: true },
+  );
+}
+
 export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
   active?.destroy();
   const lifetime = new AbortController();
@@ -210,6 +272,11 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     video.muted = false;
     video.preload = 'metadata';
     mount(video);
+    watchFirefoxTail(video, signal, () => {
+      if (broken || video.paused || video.ended || video.error) return;
+      display(null);
+      monitor(video);
+    });
     const cancelWatch = watchBufferedPlayback(
       video,
       () => play(video),
