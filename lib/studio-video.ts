@@ -33,11 +33,25 @@ function isLinuxWebKit() {
   );
 }
 
+// WebKit can announce playback before it sends the events for our seek.
+// Only resume observation after the saved position has actually been restored.
+function restoredPosition(video: HTMLVideoElement, time: number) {
+  return (
+    !video.paused &&
+    !video.seeking &&
+    !video.ended &&
+    !video.error &&
+    video.playbackRate === 1 &&
+    Math.abs(video.currentTime - time) < 0.5
+  );
+}
+
 function watchBufferedPlayback(
   video: HTMLVideoElement,
   resume: () => void,
-  savePosition?: (time: number) => void,
+  recovery?: { restoredAt: number } | ((time: number) => void),
 ) {
+  const resumeOnly = typeof recovery === 'object';
   const controller = new AbortController();
   const { signal } = controller;
   let startTimer: number | undefined;
@@ -48,8 +62,9 @@ function watchBufferedPlayback(
     controller.abort();
   }
   video.addEventListener(
-    'playing',
+    resumeOnly ? 'seeked' : 'playing',
     () => {
+      if (resumeOnly && !restoredPosition(video, recovery.restoredAt)) return cancel();
       if (!video.getVideoPlaybackQuality) return cancel();
       const src = video.src;
       let waking = false;
@@ -77,7 +92,8 @@ function watchBufferedPlayback(
         video.playbackRate !== 0;
       const complete = () =>
         video.buffered.length === 1 &&
-        video.buffered.start(0) <= 0.05 &&
+        // After a seek the retained range may begin at the restored frame.
+        video.buffered.start(0) <= (resumeOnly ? video.currentTime + 0.05 : 0.05) &&
         video.buffered.end(0) >= video.duration - 0.01;
       const frames = () => video.getVideoPlaybackQuality().totalVideoFrames;
       function reset() {
@@ -87,7 +103,7 @@ function watchBufferedPlayback(
       }
       // A decoder can stay frozen through both the end of the transfer and
       // another "playing" event. Only arm this check after an interruption.
-      if (savePosition) {
+      if (recovery) {
         let interrupted = false;
         let awaitingBytes = false;
         const linuxFilm = isLinuxWebKit() && Number.isFinite(video.duration) && video.duration > 8;
@@ -141,10 +157,12 @@ function watchBufferedPlayback(
               video.pause();
               waking = false;
               resume();
+              if (resumeOnly) return cancel();
               return observe(true);
             }
             if (!downloaded) return observe();
-            savePosition(at);
+            if (resumeOnly) return cancel();
+            recovery(at);
             reset();
           }, 1500);
         };
@@ -181,7 +199,7 @@ function watchBufferedPlayback(
       }
       // Never call load() on the tap or during a normal network wait. Both
       // guards share one reset budget and the original, visible element.
-      if (frames() > 1 || video.currentTime > 0.12) return;
+      if (resumeOnly || frames() > 1 || video.currentTime > 0.12) return;
       const bufferedEnd = () => (video.buffered.length ? video.buffered.end(0) : 0);
       let previousEnd = bufferedEnd();
       function checkStart() {
@@ -209,7 +227,12 @@ function watchBufferedPlayback(
 // Firefox can skip ahead to the next keyframe with the sound still playing.
 // WebKitGTK and WPE can stop decoding near the end after an underrun. Limit
 // their workaround to Linux WebKit. Apple platforms use their native clock.
-function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progress: () => void) {
+function watchFilmBuffer(
+  video: HTMLVideoElement,
+  lifetime: AbortSignal,
+  progress: () => void,
+  restoredAt?: number,
+) {
   const firefox = /\bFirefox\//.test(navigator.userAgent);
   const linuxWebKit = isLinuxWebKit();
   if (!firefox && !linuxWebKit) return;
@@ -304,8 +327,9 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   // An empty initial request can be replaced before the first frame.
   // Only a later pause or reset ends the tail guard.
   video.addEventListener(
-    'playing',
+    restoredAt === undefined ? 'playing' : 'seeked',
     () => {
+      if (restoredAt !== undefined && !restoredPosition(video, restoredAt)) return stop();
       // A decoder wake queues pause and play together. Linux WebKit can
       // deliver that old pause after playback has already resumed. Keep
       // the last-scene buffer guard for the rest of the same transfer.
@@ -589,18 +613,24 @@ export function openFilm({ src, mount, prompt, onFinish }: FilmOptions): FilmSes
     video.muted = false;
     video.preload = 'metadata';
     mount(video);
-    watchFilmBuffer(video, signal, () => {
+    const progress = () => {
       if (broken || video.paused || video.ended || video.error) return;
       display(null);
       monitor(video);
+    };
+    watchFilmBuffer(video, signal, progress);
+    const resumeVideo = () => play(video);
+    const cancelWatch = watchBufferedPlayback(video, resumeVideo, (time) => {
+      position = time;
+      // The reset stops the original checks. After restoration, the last
+      // scene may still need to buffer. Only the retained data can be used
+      // if frames stall again. Never grant a second load().
+      if (isLinuxWebKit() && video.duration > 8) {
+        watchFilmBuffer(video, signal, progress, time);
+        const cancelResume = watchBufferedPlayback(video, resumeVideo, { restoredAt: time });
+        signal.addEventListener('abort', cancelResume, { once: true });
+      }
     });
-    const cancelWatch = watchBufferedPlayback(
-      video,
-      () => play(video),
-      (time) => {
-        position = time;
-      },
-    );
     signal.addEventListener('abort', cancelWatch, { once: true });
     let reloaded = false;
     recoverEmpty = watchInitialRequest(video, signal, () => {
