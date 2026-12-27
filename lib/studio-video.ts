@@ -65,29 +65,43 @@ function watchBufferedPlayback(
         video.load();
         resume();
       }
-      // WebKit can emit a real "stalled" event with the whole MP4 already
-      // buffered. Confirm both clocks are still, even after a second frame.
+      // A decoder can remain in "waiting" after the last bytes arrive.
+      // Healthy network progress may mean there is no "stalled" event.
       if (savePosition) {
+        let waiting = false;
+        const checkBuffer = () => {
+          if (!waiting || stallTimer !== undefined || !active() || !complete()) return;
+          const at = video.currentTime;
+          if (video.duration - at < 0.15) return;
+          const count = frames();
+          stallTimer = window.setTimeout(() => {
+            stallTimer = undefined;
+            if (
+              !active() ||
+              !complete() ||
+              video.readyState < 2 ||
+              frames() !== count ||
+              Math.abs(video.currentTime - at) > 0.001
+            )
+              return;
+            savePosition(at);
+            reset();
+          }, 1500);
+        };
+        const wait = () => {
+          waiting = true;
+          checkBuffer();
+        };
+        video.addEventListener('waiting', wait, { signal });
+        video.addEventListener('stalled', wait, { signal });
+        video.addEventListener('progress', checkBuffer, { signal });
+        video.addEventListener('suspend', checkBuffer, { signal });
         video.addEventListener(
-          'stalled',
+          'playing',
           () => {
-            if (stallTimer !== undefined || !active() || !complete()) return;
-            const at = video.currentTime;
-            if (video.duration - at < 0.15) return;
-            const count = frames();
-            stallTimer = window.setTimeout(() => {
-              stallTimer = undefined;
-              if (
-                !active() ||
-                !complete() ||
-                video.readyState < 2 ||
-                frames() !== count ||
-                Math.abs(video.currentTime - at) > 0.001
-              )
-                return;
-              savePosition(at);
-              reset();
-            }, 1500);
+            waiting = false;
+            window.clearTimeout(stallTimer);
+            stallTimer = undefined;
           },
           { signal },
         );
