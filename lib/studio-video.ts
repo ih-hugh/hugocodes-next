@@ -81,6 +81,7 @@ function watchBufferedPlayback(
         let interrupted = false;
         let awaitingBytes = false;
         let triedResume = false;
+        let transfers = 0;
         const observe = (grace = false): void => {
           window.clearTimeout(stallTimer);
           stallTimer = undefined;
@@ -88,6 +89,7 @@ function watchBufferedPlayback(
           const at = video.currentTime;
           if (video.duration - at < 0.15) return;
           const count = frames();
+          const atTransfer = transfers;
           const full = complete();
           awaitingBytes = !grace && !full;
           stallTimer = window.setTimeout(() => {
@@ -98,7 +100,15 @@ function watchBufferedPlayback(
             // Allow a late frame, a late TimeRanges update, or a fresh
             // "playing" notification another window to settle. Playback can
             // advance briefly and then freeze without another waiting event.
-            if (grace || !full || !complete() || video.readyState < 2 || decoded || elapsed > 0.001)
+            if (
+              grace ||
+              !full ||
+              !complete() ||
+              atTransfer !== transfers ||
+              video.readyState < 2 ||
+              decoded ||
+              elapsed > 0.001
+            )
               return observe();
             // A fully ready decoder may just need its clock restarted.
             // Try the existing buffer once before load() can fetch it again.
@@ -123,7 +133,17 @@ function watchBufferedPlayback(
         };
         video.addEventListener('waiting', wait, { signal });
         video.addEventListener('stalled', wait, { signal });
-        video.addEventListener('progress', checkBuffer, { signal });
+        video.addEventListener(
+          'progress',
+          () => {
+            // Chromium can estimate the end of a progressive range as the
+            // full duration while the last bytes are still in flight. Give
+            // that transfer time to finish even if the range stops growing.
+            if (video.networkState === 2) transfers++;
+            checkBuffer();
+          },
+          { signal },
+        );
         video.addEventListener('suspend', checkBuffer, { signal });
         // Firefox can temporarily hold the clock at zero during an underrun.
         video.addEventListener('ratechange', checkBuffer, { signal });
