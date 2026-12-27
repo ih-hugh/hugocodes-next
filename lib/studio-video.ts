@@ -306,7 +306,17 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   video.addEventListener(
     'playing',
     () => {
-      for (const event of ['pause', 'seeking', 'error', 'emptied', 'ended'])
+      // A decoder wake queues pause and play together. Linux WebKit can
+      // deliver that old pause after playback has already resumed. Keep
+      // the last-scene buffer guard for the rest of the same transfer.
+      video.addEventListener(
+        'pause',
+        () => {
+          if (!linuxWebKit || video.paused) stop();
+        },
+        { signal },
+      );
+      for (const event of ['seeking', 'error', 'emptied', 'ended'])
         video.addEventListener(event, stop, { signal });
       video.addEventListener('ratechange', check, { signal });
       video.addEventListener('waiting', underrun, { signal, once: true });
@@ -329,9 +339,9 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   );
 }
 
-// On an idle connection a browser can signal stalled before any response,
-// then wait indefinitely or report an unsupported format. A quick load()
-// can select another stale connection. Give the browser time to retire it.
+// A stalled request can end as an unsupported-format error before a single
+// byte arrives. In a fresh document, waiting another 30s can age out the
+// connection. On an older page, allow time to retire a stale connection.
 function watchInitialRequest(video: HTMLVideoElement, signal: AbortSignal, reload: () => void) {
   let timer: number | undefined;
   let settled = false;
@@ -363,10 +373,11 @@ function watchInitialRequest(video: HTMLVideoElement, signal: AbortSignal, reloa
     'stalled',
     () => {
       if (!empty() || video.networkState !== 2 || video.paused || video.error) return;
+      const delay = performance.now() < 15000 ? 5000 : 30000;
       timer = window.setTimeout(() => {
         if (!video.paused && video.networkState === 2) retry();
         else stop();
-      }, 30000);
+      }, delay);
     },
     { once: true, signal },
   );
@@ -402,7 +413,9 @@ function watchLinuxFilmEnd(
     () => {
       if (
         !video.seeking &&
-        video.currentTime === 0 &&
+        // The clock was already at 0.004641 s when one such event arrived.
+        // Allow less than half a frame at the studio's 30 fps ceiling.
+        video.currentTime < 1 / 60 &&
         !video.paused &&
         !video.loop &&
         video.playbackRate === 1 &&
