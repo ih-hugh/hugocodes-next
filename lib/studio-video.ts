@@ -17,6 +17,56 @@ type FilmOptions = {
 
 let active: FilmSession | undefined;
 
+// A WebKit decoder can report "playing" and a full buffer while presenting
+// one still frame forever. Only reset that specific failure, once per launch.
+// Never reset on the initial tap, a slow transfer, or after playback progressed.
+export function watchFirstFrame(video: HTMLVideoElement, resume: () => void) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: number | undefined;
+  function cancel() {
+    window.clearTimeout(timer);
+    controller.abort();
+  }
+  video.addEventListener(
+    'playing',
+    () => {
+      const frames = video.getVideoPlaybackQuality?.().totalVideoFrames;
+      if (frames === undefined || frames > 1 || video.currentTime > 0.12) return cancel();
+      const src = video.src;
+      for (const event of ['pause', 'seeking', 'emptied', 'error', 'ended']) {
+        video.addEventListener(event, cancel, { signal });
+      }
+      timer = window.setTimeout(() => {
+        cancel();
+        if (
+          document.hidden ||
+          !video.isConnected ||
+          video.src !== src ||
+          video.paused ||
+          video.ended ||
+          video.error ||
+          video.seeking ||
+          video.currentTime > 0.12 ||
+          video.readyState < 2 ||
+          !video.buffered.length ||
+          video.buffered.start(0) > video.currentTime + 0.05 ||
+          video.buffered.end(0) < 0.6 ||
+          (video.readyState === 2 && !(video.buffered.end(0) >= video.duration - 0.01)) ||
+          video.getVideoPlaybackQuality().totalVideoFrames > 1
+        )
+          return;
+        // Keep the same element, chosen URL, volume, controls and inline mode.
+        // A refused restart still goes through the site's normal play action.
+        video.load();
+        resume();
+      }, 2000);
+    },
+    { once: true, signal },
+  );
+  return cancel;
+}
+
 export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
   active?.destroy();
   const lifetime = new AbortController();
@@ -49,7 +99,7 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     video.pause();
     video.remove();
     video.removeAttribute('src');
-    // Only teardown calls load(). Calling it at startup resets Safari's play request.
+    // Release the detached decoder. Never call load() during the initial tap.
     video.load();
   }
 
@@ -108,6 +158,8 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     video.muted = false;
     video.preload = 'metadata';
     mount(video);
+    const cancelWatch = watchFirstFrame(video, () => play(video));
+    signal.addEventListener('abort', cancelWatch, { once: true });
     video.addEventListener('error', () => fail(video), { signal });
     video.addEventListener(
       'loadedmetadata',
