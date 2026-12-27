@@ -201,6 +201,10 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
   let deadline: number | undefined;
   let idle: number | undefined;
   let opening = false;
+  // Choose this after metadata is available. With 1080p video a short
+  // lead can run out during the second GOP while audio continues.
+  let openingLead = 1.6;
+  let openingLimit = 1250;
 
   function bufferedUntil() {
     const ranges = video.buffered;
@@ -228,7 +232,7 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
     if (poll === undefined) return;
     if (video.playbackRate !== 0) return stop();
     if (opening) {
-      if (bufferedUntil() >= 1.6) release();
+      if (bufferedUntil() >= openingLead) release();
     } else if (bufferedUntil() >= video.duration - 0.05) stop();
   }
   function keepAlive() {
@@ -249,7 +253,7 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
     // TimeRanges can update just after the final progress event.
     poll = window.setInterval(check, atStart ? 90 : 150);
     deadline = atStart
-      ? window.setTimeout(release, 1250)
+      ? window.setTimeout(release, openingLimit)
       : window.setTimeout(stop, linuxWebKit ? 31000 : 25000);
     keepAlive();
   }
@@ -280,12 +284,16 @@ function watchFilmBuffer(video: HTMLVideoElement, lifetime: AbortSignal, progres
       video.addEventListener('waiting', underrun, { signal, once: true });
       // A slow Firefox start with less than one GOP can skip the entire
       // second and third seconds without ever reporting an underrun.
+      if (video.videoWidth * video.videoHeight >= 1920 * 1080) {
+        openingLead = 3.4;
+        openingLimit = 4300;
+      }
       if (
         firefox &&
         video.duration > 8 &&
         video.currentTime <= 0.12 &&
         performance.now() - requested >= 275 &&
-        bufferedUntil() < 1.6
+        bufferedUntil() < openingLead
       )
         hold(true);
     },
