@@ -17,49 +17,97 @@ type FilmOptions = {
 
 let active: FilmSession | undefined;
 
-// A WebKit decoder can report "playing" and a full buffer while presenting
-// one still frame forever. Only reset that specific failure, once per launch.
-// Never reset on the initial tap, a slow transfer, or after playback progressed.
+// A silent scene only needs startup recovery. User-selected films can also
+// retain their position if a fully buffered decoder stops later.
 export function watchFirstFrame(video: HTMLVideoElement, resume: () => void) {
+  return watchBufferedPlayback(video, resume);
+}
+
+function watchBufferedPlayback(
+  video: HTMLVideoElement,
+  resume: () => void,
+  savePosition?: (time: number) => void,
+) {
   const controller = new AbortController();
   const { signal } = controller;
-  let timer: number | undefined;
+  let startTimer: number | undefined;
+  let stallTimer: number | undefined;
   function cancel() {
-    window.clearTimeout(timer);
+    window.clearTimeout(startTimer);
+    window.clearTimeout(stallTimer);
     controller.abort();
   }
   video.addEventListener(
     'playing',
     () => {
-      const frames = video.getVideoPlaybackQuality?.().totalVideoFrames;
-      if (frames === undefined || frames > 1 || video.currentTime > 0.12) return cancel();
+      if (!video.getVideoPlaybackQuality) return cancel();
       const src = video.src;
       for (const event of ['pause', 'seeking', 'emptied', 'error', 'ended']) {
         video.addEventListener(event, cancel, { signal });
       }
-      timer = window.setTimeout(() => {
+      const active = () =>
+        !signal.aborted &&
+        !document.hidden &&
+        video.isConnected &&
+        video.src === src &&
+        !video.paused &&
+        !video.ended &&
+        !video.error &&
+        !video.seeking &&
+        video.playbackRate !== 0;
+      const complete = () =>
+        video.buffered.length === 1 &&
+        video.buffered.start(0) <= 0.05 &&
+        video.buffered.end(0) >= video.duration - 0.01;
+      const frames = () => video.getVideoPlaybackQuality().totalVideoFrames;
+      function reset() {
         cancel();
+        video.load();
+        resume();
+      }
+      // WebKit can emit a real "stalled" event with the whole MP4 already
+      // buffered. Confirm both clocks are still, even after a second frame.
+      if (savePosition) {
+        video.addEventListener(
+          'stalled',
+          () => {
+            if (stallTimer !== undefined || !active() || !complete()) return;
+            const at = video.currentTime;
+            if (video.duration - at < 0.15) return;
+            const count = frames();
+            stallTimer = window.setTimeout(() => {
+              stallTimer = undefined;
+              if (
+                !active() ||
+                !complete() ||
+                video.readyState < 2 ||
+                frames() !== count ||
+                Math.abs(video.currentTime - at) > 0.001
+              )
+                return;
+              savePosition(at);
+              reset();
+            }, 1500);
+          },
+          { signal },
+        );
+      }
+      // Never call load() on the tap or during a normal network wait. Both
+      // guards share one reset budget and the original, visible element.
+      if (frames() > 1 || video.currentTime > 0.12) return;
+      startTimer = window.setTimeout(() => {
         if (
-          document.hidden ||
-          !video.isConnected ||
-          video.src !== src ||
-          video.paused ||
-          video.ended ||
-          video.error ||
-          video.seeking ||
+          !active() ||
           video.currentTime > 0.12 ||
+          frames() > 1 ||
           video.readyState < 2 ||
           !video.buffered.length ||
           video.buffered.start(0) > video.currentTime + 0.05 ||
           video.buffered.end(0) < 0.6 ||
-          (video.readyState === 2 && !(video.buffered.end(0) >= video.duration - 0.01)) ||
-          video.getVideoPlaybackQuality().totalVideoFrames > 1
+          (video.readyState === 2 && !complete())
         )
           return;
-        // Keep the same element, chosen URL, volume, controls and inline mode.
-        // A refused restart still goes through the site's normal play action.
-        video.load();
-        resume();
+        reset();
       }, 2000);
     },
     { once: true, signal },
@@ -158,7 +206,13 @@ export function openFilm({ src, mount, prompt }: FilmOptions): FilmSession {
     video.muted = false;
     video.preload = 'metadata';
     mount(video);
-    const cancelWatch = watchFirstFrame(video, () => play(video));
+    const cancelWatch = watchBufferedPlayback(
+      video,
+      () => play(video),
+      (time) => {
+        position = time;
+      },
+    );
     signal.addEventListener('abort', cancelWatch, { once: true });
     video.addEventListener('error', () => fail(video), { signal });
     video.addEventListener(
