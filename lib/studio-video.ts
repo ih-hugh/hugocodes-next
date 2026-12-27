@@ -42,7 +42,17 @@ function watchBufferedPlayback(
     () => {
       if (!video.getVideoPlaybackQuality) return cancel();
       const src = video.src;
-      for (const event of ['pause', 'seeking', 'emptied', 'error', 'ended']) {
+      let waking = false;
+      video.addEventListener(
+        'pause',
+        () => {
+          // pause() queues an event. A viewer's pause must still win if it
+          // arrives before our own pause event is delivered.
+          if (!waking && video.paused) cancel();
+        },
+        { signal },
+      );
+      for (const event of ['seeking', 'emptied', 'error', 'ended']) {
         video.addEventListener(event, cancel, { signal });
       }
       const active = () =>
@@ -65,43 +75,62 @@ function watchBufferedPlayback(
         video.load();
         resume();
       }
-      // A decoder can remain in "waiting" after the last bytes arrive.
-      // Healthy network progress may mean there is no "stalled" event.
+      // A decoder can stay frozen through both the end of the transfer and
+      // another "playing" event. Only arm this check after an interruption.
       if (savePosition) {
-        let waiting = false;
-        const checkBuffer = () => {
-          if (!waiting || stallTimer !== undefined || !active() || !complete()) return;
+        let interrupted = false;
+        let awaitingBytes = false;
+        let triedResume = false;
+        const observe = (grace = false): void => {
+          window.clearTimeout(stallTimer);
+          stallTimer = undefined;
+          if (!active()) return;
           const at = video.currentTime;
           if (video.duration - at < 0.15) return;
           const count = frames();
+          const full = complete();
+          awaitingBytes = !grace && !full;
           stallTimer = window.setTimeout(() => {
             stallTimer = undefined;
-            if (
-              !active() ||
-              !complete() ||
-              video.readyState < 2 ||
-              frames() !== count ||
-              Math.abs(video.currentTime - at) > 0.001
-            )
-              return;
+            if (!active()) return;
+            const elapsed = Math.abs(video.currentTime - at);
+            const decoded = frames() !== count;
+            // Allow a late frame, a late TimeRanges update, or a fresh
+            // "playing" notification another window to settle. Playback can
+            // advance briefly and then freeze without another waiting event.
+            if (grace || !full || !complete() || video.readyState < 2 || decoded || elapsed > 0.001)
+              return observe();
+            // A fully ready decoder may just need its clock restarted.
+            // Try the existing buffer once before load() can fetch it again.
+            if (!triedResume && at > 0.12 && video.readyState === 4 && video.playbackRate === 1) {
+              triedResume = true;
+              waking = true;
+              video.pause();
+              waking = false;
+              resume();
+              return observe(true);
+            }
             savePosition(at);
             reset();
           }, 1500);
         };
         const wait = () => {
-          waiting = true;
-          checkBuffer();
+          interrupted = true;
+          if (stallTimer === undefined) observe();
+        };
+        const checkBuffer = () => {
+          if (interrupted && (stallTimer === undefined || (awaitingBytes && complete()))) observe();
         };
         video.addEventListener('waiting', wait, { signal });
         video.addEventListener('stalled', wait, { signal });
         video.addEventListener('progress', checkBuffer, { signal });
         video.addEventListener('suspend', checkBuffer, { signal });
+        // Firefox can temporarily hold the clock at zero during an underrun.
+        video.addEventListener('ratechange', checkBuffer, { signal });
         video.addEventListener(
           'playing',
           () => {
-            waiting = false;
-            window.clearTimeout(stallTimer);
-            stallTimer = undefined;
+            if (interrupted) observe(true);
           },
           { signal },
         );
