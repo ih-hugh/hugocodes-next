@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { cn } from "@/lib/utils";
 import { useIntro, type IntroPhase } from "@/components/motion/intro-context";
@@ -894,7 +894,41 @@ function PointerParticles({ refs }: { refs: AscentRefs }) {
   );
 }
 
+// The opaque banner and the reel have their own renderers. Let the intro run,
+// then park the tower behind them without unmounting it or resetting its clock.
+function useBackdropFrames(phase: IntroPhase) {
+  const invalidate = useThree((state) => state.invalidate);
+  const covered = React.useRef(false);
+
+  React.useEffect(() => {
+    const hero = document.getElementById("hero");
+    if (!hero || phase !== "live") return;
+    const reel = hero.querySelector<HTMLDialogElement>(".studio-player");
+    let bannerVisible = false;
+    const update = () => {
+      covered.current = bannerVisible || Boolean(reel?.open);
+      if (!covered.current) invalidate();
+    };
+    const visibility = new IntersectionObserver(([entry]) => {
+      bannerVisible = entry.intersectionRatio >= 0.5;
+      update();
+    }, { threshold: 0.5 });
+    visibility.observe(hero);
+    const modal = new MutationObserver(update);
+    if (reel) modal.observe(reel, { attributes: true, attributeFilter: ["open"] });
+    return () => {
+      visibility.disconnect();
+      modal.disconnect();
+    };
+  }, [phase, invalidate]);
+
+  useFrame(() => {
+    if (!covered.current) invalidate();
+  });
+}
+
 function SceneContent({ phase }: { phase: IntroPhase }) {
+  useBackdropFrames(phase);
   const refs = useAscentRefs();
 
   return (
@@ -921,6 +955,7 @@ function WebGLScene({ className }: WebGLSceneProps) {
       aria-hidden="true"
     >
       <Canvas
+        frameloop="demand"
         camera={{ position: [0, 0.9, 5.6], fov: 52, near: 0.1, far: 40 }}
         dpr={[1, 1.5]}
         gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}

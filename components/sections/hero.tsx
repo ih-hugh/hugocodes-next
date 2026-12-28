@@ -7,6 +7,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { personalInfo, resumeUrls } from "@/lib/resume-data";
 import { StudioReel } from "./studio-reel";
+import { SummitMotion } from "./summit-motion";
 
 function SiteHeader() {
   return (
@@ -41,6 +42,13 @@ export function Hero() {
         preload
         className="summit-art"
       />
+      <canvas
+        data-summit
+        aria-hidden="true"
+        className="summit-art"
+        width={1942}
+        height={809}
+      />
       <div className="relative">
         <SiteHeader />
         <div className="site-width summit-body">
@@ -67,7 +75,10 @@ export function Hero() {
               </a>
             </div>
           </div>
-          <StudioReel />
+          <div className="summit-controls">
+            <StudioReel />
+            <SummitMotion />
+          </div>
         </div>
       </div>
     </div>
