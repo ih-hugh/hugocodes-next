@@ -1,165 +1,101 @@
 import { describe, expect, it } from "vitest";
+import { advanceFrame, climbProgress, climbTarget, slipPose, startSlip, summitFrame } from "./ascent";
+import { contacts, knots, ledges, slips, strike } from "./poses.json";
 
-import {
-  FLOOR_COUNT,
-  FLOOR_HEIGHT,
-  REVEALING_MS,
-  SCANNING_MS,
-  TOWER_BASE_Y,
-  TOWER_TOP_Y,
-  clamp01,
-  climbPose,
-  climberYFor,
-  dancePose,
-  floorCenterY,
-  floorIgnition,
-  introPhaseAt,
-  scanReveal,
-  summitBlend,
-} from "./ascent";
-
-describe("clamp01", () => {
-  it("clamps below, above, and passes through", () => {
-    expect(clamp01(-2)).toBe(0);
-    expect(clamp01(0.35)).toBe(0.35);
-    expect(clamp01(7)).toBe(1);
-  });
-});
-
-describe("climberYFor", () => {
-  it("starts at the tower base", () => {
-    expect(climberYFor(0)).toBeCloseTo(TOWER_BASE_Y);
+describe("Summit scroll choreography", () => {
+  it("uses only the profile scroll range, including newly opened roles", () => {
+    expect(climbProgress(950, 4200, 900)).toBe(0);
+    expect(climbProgress(0, 4200, 900)).toBe(0);
+    expect(climbProgress(-1650, 4200, 900)).toBe(0.5);
+    expect(climbProgress(-1650, 7500, 900)).toBe(0.25);
+    expect(climbProgress(-3300, 4200, 900)).toBe(1);
+    expect(climbProgress(-3500, 4200, 900)).toBe(1);
+    expect(climbProgress(-12, 900, 900)).toBe(0);
   });
 
-  it("ends at the top floor center", () => {
-    expect(climberYFor(1)).toBeCloseTo(floorCenterY(FLOOR_COUNT - 1));
+  it("tracks scroll continuously, then finishes the pole plant before the footer", () => {
+    expect(climbTarget(0)).toBe(0);
+    expect(climbTarget(0.44)).toBe(summitFrame / 2);
+    expect(climbTarget(0.87)).toBeLessThan(summitFrame);
+    expect(strike.frame).toBeGreaterThan(summitFrame);
+    expect(climbTarget(0.9)).toBeGreaterThan(strike.frame);
+    expect(climbTarget(1)).toBe(knots.length - 1);
   });
 
-  it("clamps out-of-range progress", () => {
-    expect(climberYFor(-0.4)).toBeCloseTo(climberYFor(0));
-    expect(climberYFor(1.7)).toBeCloseTo(climberYFor(1));
+  it("climbs seven levels on one vertical line, allowing shoulder sway", () => {
+    expect(ledges).toHaveLength(8);
+    const [startX, startY] = knots[0];
+    for (const [i, { frame, x, y }] of ledges.entries()) {
+      expect(x).toBe(ledges[0].x);
+      expect(y).toBe(ledges[0].y - 33 * i);
+      expect(y - knots[frame][1]).toBeGreaterThan(64);
+      expect(y - knots[frame][1]).toBeLessThan(71);
+    }
+    for (const [x] of knots) expect(Math.abs(x - startX)).toBeLessThan(12);
+    expect(startY - knots.at(-1)![1]).toBeGreaterThan(225);
   });
 
-  it("is monotonic", () => {
-    expect(climberYFor(0.6)).toBeGreaterThan(climberYFor(0.3));
-  });
-});
-
-describe("floorCenterY", () => {
-  it("stacks floors from the base upward", () => {
-    expect(floorCenterY(0)).toBeCloseTo(TOWER_BASE_Y + FLOOR_HEIGHT / 2);
-    expect(floorCenterY(3) - floorCenterY(2)).toBeCloseTo(FLOOR_HEIGHT);
-  });
-
-  it("top floor stays inside the tower", () => {
-    expect(floorCenterY(FLOOR_COUNT - 1)).toBeLessThan(TOWER_TOP_Y);
-  });
-});
-
-describe("floorIgnition", () => {
-  it("is unlit while the climber is below the floor", () => {
-    expect(floorIgnition(3, floorCenterY(3) - FLOOR_HEIGHT)).toBe(0);
+  it("kicks up snow at alternating boots and plants the staff on the summit", () => {
+    expect(contacts).toHaveLength(ledges.length - 1);
+    for (const [i, contact] of contacts.entries()) {
+      const step = ledges[Math.min(i + 2, ledges.length - 1)];
+      expect(contact.y).toBe(step.y);
+      expect(Math.sign(contact.x - step.x)).toBe(i % 2 ? 1 : -1);
+      expect(contact.frame).toBe(ledges[i + 1].frame - 1);
+    }
+    expect(strike.y).toBe(ledges.at(-1)!.y);
+    expect(strike.x).toBeGreaterThan(contacts.at(-2)!.x);
   });
 
-  it("is fully lit once the climber reaches the floor center", () => {
-    expect(floorIgnition(3, floorCenterY(3))).toBe(1);
-    expect(floorIgnition(3, floorCenterY(3) + 2)).toBe(1);
-  });
-
-  it("ramps monotonically in between", () => {
-    const low = floorIgnition(3, floorCenterY(3) - FLOOR_HEIGHT * 0.4);
-    const high = floorIgnition(3, floorCenterY(3) - FLOOR_HEIGHT * 0.1);
-    expect(low).toBeGreaterThanOrEqual(0);
-    expect(high).toBeLessThanOrEqual(1);
-    expect(high).toBeGreaterThan(low);
-  });
-});
-
-describe("scanReveal", () => {
-  it("hides objects far above the scan line", () => {
-    expect(scanReveal(5, 0)).toBe(0);
-  });
-
-  it("reveals objects well below the scan line", () => {
-    expect(scanReveal(-1, 4)).toBe(1);
-  });
-
-  it("is smooth across the scan edge", () => {
-    const before = scanReveal(1, 0.9);
-    const after = scanReveal(1, 1.4);
-    expect(before).toBeGreaterThanOrEqual(0);
-    expect(after).toBeGreaterThan(before);
-    expect(after).toBeLessThanOrEqual(1);
-  });
-});
-
-describe("climbPose", () => {
-  it("moves contralateral limbs together", () => {
-    const pose = climbPose(0.8);
-    expect(pose.leftArm).toBeCloseTo(pose.rightLeg);
-    expect(pose.rightArm).toBeCloseTo(pose.leftLeg);
-  });
-
-  it("opposes the two limb pairs", () => {
-    const pose = climbPose(0.8);
-    expect(pose.leftArm).toBeCloseTo(-pose.rightArm);
-  });
-
-  it("keeps outputs bounded", () => {
-    for (const t of [0, 0.5, 1.4, 3.9, 12.2]) {
-      const pose = climbPose(t);
-      for (const value of [pose.leftArm, pose.rightArm, pose.leftLeg, pose.rightLeg, pose.bob]) {
-        expect(Math.abs(value)).toBeLessThanOrEqual(1);
-      }
+  it("lands exactly, including after a mid-step reversal or a long frame", () => {
+    let frame = advanceFrame(0, 15, 0.1);
+    expect(frame).toBeGreaterThan(0);
+    expect(frame).toBeLessThan(15);
+    frame = advanceFrame(frame, 0, 0.01);
+    expect(frame).toBeGreaterThan(0);
+    expect(advanceFrame(frame, 0, 1)).toBe(0);
+    for (const { frame: target } of [...ledges, ...ledges.toReversed()]) {
+      for (let i = 0; i < 90; i++) frame = advanceFrame(frame, target, 1 / 60);
+      expect(frame).toBe(target);
     }
   });
-});
 
-describe("summitBlend", () => {
-  it("is 0 through the climb and 1 at the top", () => {
-    expect(summitBlend(0)).toBe(0);
-    expect(summitBlend(0.88)).toBe(0);
-    expect(summitBlend(0.975)).toBe(1);
-    expect(summitBlend(1)).toBe(1);
+  it("only slips if the route has grown under the traveler", () => {
+    expect(startSlip(-1, 34, 0)).toBeUndefined();
+    expect(startSlip(52, 52, 0)).toBeUndefined();
+    expect(startSlip(55, 54, 0)).toBeUndefined();
+    expect(startSlip(55, 83, 0)).toBeUndefined();
+    expect(startSlip(knots.length - 1, summitFrame, 0)).toBeUndefined();
   });
 
-  it("ramps smoothly and monotonically in the blend zone", () => {
-    const low = summitBlend(0.91);
-    const mid = summitBlend(0.93);
-    const high = summitBlend(0.96);
-    expect(low).toBeGreaterThan(0);
-    expect(mid).toBeGreaterThan(low);
-    expect(high).toBeGreaterThan(mid);
-    expect(high).toBeLessThan(1);
-  });
-});
-
-describe("dancePose", () => {
-  it("alternates the arm pumps and leg kicks", () => {
-    const pose = dancePose(0.13);
-    expect(pose.leftArm).toBeCloseTo(-pose.rightArm);
-    expect(pose.leftLeg * pose.rightLeg).toBeCloseTo(0);
+  it("can catch the summit when Earlier roles opens on a tall portrait display", () => {
+    const slip = startSlip(knots.length - 1, 115, 0)!;
+    expect(slip.grip.y).toBe(ledges.at(-1)!.y);
+    expect(slip.foot.y - slip.grip.y).toBe(99);
+    expect(slipPose(slip, 0.5)!.caught).toBe(true);
   });
 
-  it("keeps bounce and kicks in [0,1] and everything bounded", () => {
-    for (const t of [0, 0.2, 0.77, 1.5, 4.31]) {
-      const pose = dancePose(t);
-      expect(pose.bounce).toBeGreaterThanOrEqual(0);
-      expect(pose.bounce).toBeLessThanOrEqual(1);
-      expect(pose.leftLeg).toBeGreaterThanOrEqual(0);
-      expect(pose.rightLeg).toBeGreaterThanOrEqual(0);
-      for (const value of [pose.leftArm, pose.rightArm, pose.leftLeg, pose.rightLeg, pose.rock]) {
-        expect(Math.abs(value)).toBeLessThanOrEqual(1);
-      }
+  it("catches either hand on the snow, settles into a matching pose and releases the camera", () => {
+    for (const target of [46, 58.5, 63, 87]) {
+      const slip = startSlip(102.25, target, 12)!;
+      const { foot, grip } = slip;
+      expect(foot.frame - target).toBeLessThanOrEqual(5);
+      expect(target - foot.frame).toBeLessThan(15);
+      expect(grip.y).toBe(foot.y - 3 * 33);
+      expect(Math.sign(grip.x - foot.x)).toBe(slip.row ? 1 : -1);
+      expect(slipPose(slip, 12.09)!.frame).toBe(slip.from);
+      const falling = slipPose(slip, 12.25)!;
+      expect(falling.frame).toBeLessThan(slip.from);
+      expect(falling.frame).toBeGreaterThan(foot.frame);
+      expect(falling.pose).toBeGreaterThanOrEqual(knots.length);
+      expect(falling.caught).toBe(false);
+      const hang = slipPose(slip, 12.51)!;
+      expect(hang.caught).toBe(true);
+      expect(hang.frame).toBe(foot.frame);
+      const rest = slipPose(slip, 12.79)!;
+      expect(rest.pose).toBeLessThan(knots.length + slips.flat().length);
+      expect([rest.x, rest.y]).toEqual(knots[foot.frame]);
+      expect(slipPose(slip, 12.81)).toBeUndefined();
     }
-  });
-});
-
-describe("introPhaseAt", () => {
-  it("walks scanning → revealing → live", () => {
-    expect(introPhaseAt(0)).toBe("scanning");
-    expect(introPhaseAt(SCANNING_MS - 1)).toBe("scanning");
-    expect(introPhaseAt(SCANNING_MS + 1)).toBe("revealing");
-    expect(introPhaseAt(SCANNING_MS + REVEALING_MS + 1)).toBe("live");
   });
 });

@@ -1,6 +1,7 @@
 // Use the Playwright installation from the BytFrontier web suite. See AGENTS.md.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { checkAscent, checkRecovery } from "./check-ascent.mjs";
 
 const { webkit, chromium } = createRequire(import.meta.url)("@playwright/test");
 const [url = "http://localhost:3000/", engine = "webkit"] = process.argv.slice(2);
@@ -22,7 +23,7 @@ async function check(mode) {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (/\/(trees|summit-motion)\.webp$|\.mp4$/.test(path)) assets.push(path);
+    if (/\/(trees|summit-motion|traveler|sky)\.webp$|\.mp4$/.test(path)) assets.push(path);
   });
   if (mode === "save") {
     await page.addInitScript(() => {
@@ -35,14 +36,14 @@ async function check(mode) {
   await page.goto(url);
   const art = page.locator("img.summit-art");
   const canvas = page.locator("[data-summit]");
-  const toggle = page.locator(".summit-motion");
+  const toggle = page.locator(".summit .summit-motion");
   const waitForScarf = (visible) => page.waitForFunction((expected) => {
     const c = document.querySelector("[data-summit]").getContext("2d");
     return c.getImageData(1330, 411, 91, 66).data.some(Boolean) === expected;
   }, visible);
   await art.evaluate((image) => image.decode());
-  if (mode !== "noscript") await page.locator(".intro-page.opacity-100").waitFor();
-  assert.equal(await page.locator(".intro-page").evaluate((el) => getComputedStyle(el).opacity), "1");
+  assert.equal(await page.locator("main").evaluate((el) => getComputedStyle(el).opacity), "1");
+  assert.equal(await page.locator("h1").isVisible(), true);
 
   if (mode === "active") {
     // Observe actual pixels in each independent layer, including after rotation.
@@ -83,6 +84,7 @@ async function check(mode) {
     assert.equal(await toggle.isVisible(), false);
     assert.deepEqual(assets, []);
   }
+  await checkAscent(page, mode, assets);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(engine, browser.version(), mode, "passed");
@@ -90,6 +92,8 @@ async function check(mode) {
 
 try {
   for (const mode of ["active", "reduced", "save", "noscript"]) await check(mode);
+  await checkRecovery(browser, url);
+  console.log(engine, browser.version(), "climb recovery passed");
 } finally {
   await browser.close();
 }

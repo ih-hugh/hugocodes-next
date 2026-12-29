@@ -264,7 +264,7 @@ body:has(.studio-player[open]) { overflow: hidden; }
 .studio-player::backdrop { background: rgb(2 6 15 / 88%); }
 
 .studio-section {
-  background: linear-gradient(var(--ink) 0%, rgb(7 13 25 / 94%) 38%, rgb(7 13 25 / 88%) 100%);
+  background: var(--ink);
   padding-block: 3rem 5rem;
 }
 
@@ -347,15 +347,117 @@ body:has(.studio-player[open]) { overflow: hidden; }
 .app-link .status { justify-self: end; }
 
 .profile-sections {
-  background: linear-gradient(to right, rgb(7 13 25 / 48%) 25%, rgb(7 13 25 / 86%) 40%);
+  display: grid;
+  grid-template-columns: 48% minmax(0, 1fr);
+  align-items: start;
+}
+
+.profile-copy {
+  position: relative;
+  width: min(46vw, 40.5rem);
+}
+
+.profile-copy .site-width {
+  width: 100%;
+}
+
+/* The artwork bleeds into the reading column, with the traveler always clear
+   of the text. Keep the sticky element in the profile's own scroll range. */
+.ascent {
+  --climb: 0;
+  position: sticky;
+  top: 0;
+  width: 55vw;
+  height: 100svh;
+  container-type: size;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ascent-scene {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100%, 212cqh);
+  height: min(100%, 136cqw);
+  overflow: hidden;
+  container-type: size;
+}
+
+.ascent-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to left, var(--ink) 12%, rgb(7 13 25 / 92%) 16%, transparent 36%),
+    linear-gradient(to bottom, var(--ink), transparent 20%, transparent 82%, var(--ink));
+}
+
+.ascent-range {
+  position: absolute;
+  inset: 0 auto 0 -9%;
+  margin-block: auto;
+  width: 109%;
+  height: min(106%, 104cqw);
+  max-width: none;
+  object-fit: cover;
+  object-position: 57% 36%;
+  transform: translate3d(0, calc(-6% + 6% * var(--climb)), 0);
+  mask-image: linear-gradient(to bottom, transparent, black 13%, black 88%, transparent);
+}
+
+/* The boots rise from 86% to 41% of the scene. As the camera tilts up,
+   the near cliff slides down faster than the peaks. Keep the route vertical. */
+.ascent-ridge {
+  position: absolute;
+  left: 47%;
+  width: 64cqh;
+  aspect-ratio: 2 / 3;
+  transform: translate3d(-50%, calc(20cqh + 12.75cqh * var(--climb)), 0);
+}
+
+.ascent-ridge > img:first-child { width: 100%; }
+
+.ascent-pines {
+  position: absolute;
+  left: -3%;
+  bottom: -2%;
+  width: min(31cqw, 28cqh);
+  transform: translate3d(0, calc(64% * var(--climb)), 0);
+}
+
+/* Canvas and still are registered to the same 256 × 384 sprite grid. */
+.ascent-traveler {
+  position: absolute;
+  left: 0;
+  top: -25%;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.ascent[data-painted] img:is(.ascent-traveler, .ascent-range),
+.ascent:not([data-painted], [data-paused]) .summit-motion { visibility: hidden; }
+
+.ascent .summit-motion {
+  position: absolute;
+  pointer-events: auto;
+  bottom: 2rem;
+  left: clamp(1rem, 4vw, 4rem);
+}
+
+@container (aspect-ratio > 2.12) {
+  .ascent-scene {
+    mask-image: linear-gradient(to right, transparent, black 14%, black 86%, transparent);
+  }
 }
 
 .section-layout {
   display: grid;
-  grid-template-columns: minmax(0,1fr) minmax(0,1.85fr);
+  grid-template-columns: minmax(0, 1fr);
   border-top: 1px solid var(--rule);
   gap: 2rem;
-  padding-block: clamp(3.5rem, 6vw, 6rem);
+  padding-block: clamp(3.25rem, 5vw, 5rem);
 }
 
 .section-title {
@@ -423,7 +525,51 @@ body:has(.studio-player[open]) { overflow: hidden; }
   .app-link p { grid-column: 2; }
   .app-link .status { grid-column: 3; grid-row: 1 / 3; }
   .app-link .external-arrow { grid-column: 4; grid-row: 1 / 3; }
-  .section-layout { grid-template-columns: 1fr 2fr; gap: 1.5rem; }
+  .section-layout { gap: 1.5rem; }
+  .profile-copy { width: 47vw; }
+  .profile-copy dl { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 37.49rem), (max-width: 52rem) and (orientation: portrait), (max-aspect-ratio: 4/5) {
+  .profile-sections {
+    --view-height: min(78vw, 36svh, 26rem);
+    display: block;
+  }
+  .ascent {
+    width: 100%;
+    height: var(--view-height);
+    background: var(--ink);
+    z-index: 1;
+    pointer-events: auto;
+  }
+  .ascent::after {
+    content: "";
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 1.5rem;
+    pointer-events: none;
+    background: linear-gradient(to bottom, var(--ink), transparent);
+  }
+  .ascent-scene::after {
+    background: linear-gradient(to bottom, var(--ink), transparent 13%, transparent 79%, var(--ink));
+  }
+  .ascent-ridge { left: 50%; }
+  .ascent-range { left: -14%; width: 114%; }
+  .ascent .summit-motion { bottom: 1rem; left: 1rem; }
+  .profile-copy { width: min(90%, 38rem); margin-inline: auto; }
+  .profile-copy > * { scroll-margin-top: var(--view-height); }
+  .profile-copy :is(a, summary) { scroll-margin-top: calc(var(--view-height) + 1.5rem); }
+  .section-layout { padding-block: 2.5rem; }
+  #about .section-layout { padding-top: 1.5rem; border-top: 0; }
+}
+
+@media (max-width: 37.49rem) {
+  #contact footer {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100dvh - var(--view-height));
+  }
+  #contact .section-layout { flex: 1; align-content: center; }
 }
 
 @media (max-width: 47.99rem) {
@@ -458,8 +604,6 @@ body:has(.studio-player[open]) { overflow: hidden; }
     justify-content: space-between;
     margin-top: calc(clamp(11.75rem, 48vw, 15.5rem) + var(--river-space));
   }
-  .profile-sections { background: rgb(7 13 25 / 82%); }
-  .section-layout { grid-template-columns: minmax(0,1fr); gap: 2rem; }
   .studio-section { padding-block: 2.6rem 3.7rem; }
   .app-link { gap: 0.4rem 0.8rem; grid-template-columns: auto 1fr auto; }
   .app-link .status { justify-self: start; grid-column: 2; grid-row: 2; }
@@ -489,9 +633,4 @@ body:has(.studio-player[open]) { overflow: hidden; }
   html { scroll-behavior: auto; }
   .game-link:hover img, .action:hover { transform: none; }
   .game-art img, .action, .external-arrow { transition: none; }
-}
-
-@media (scripting: none), (prefers-reduced-motion: reduce), (pointer: coarse) and (max-width: 767px) {
-  .intro-overlay { display: none; }
-  .intro-page { opacity: 1; }
 }
